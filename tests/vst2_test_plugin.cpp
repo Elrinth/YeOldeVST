@@ -34,7 +34,8 @@ struct TestPlugin {
   AEffect fx{};
   HostCallback host = nullptr;
   int held = 0;
-  int program = 0;  // one of kPrograms (what a host lists and switches)
+  int program = 0;  // one of three programs (what a host lists and switches)
+  char names[3][32] = {"Soft", "Bright", "Dark"};  // the programs' names (a host can rename them)
   VstMidiEvent out[64];
   struct {
     int32_t numEvents;
@@ -112,9 +113,9 @@ FILE* midiLog() {
   return f;
 }
 
-const char* const kPrograms[] = {"Soft", "Bright", "Dark"};
-float gParams[4] = {};
-float gChunk[4] = {};  // what effGetChunk hands out (it stays valid until the next call)
+// Each program has its own parameter values.
+float gParams[3][4] = {};
+float gChunk[3 * 4] = {};  // what effGetChunk hands out (it stays valid until the next call)
 
 intptr_t YOV_VSTCALL dispatcher(AEffect* e, int32_t op, int32_t index, intptr_t value, void* ptr, float) {
   auto* t = self(e);
@@ -123,21 +124,35 @@ intptr_t YOV_VSTCALL dispatcher(AEffect* e, int32_t op, int32_t index, intptr_t 
       if (value >= 0 && value < 3) t->program = (int)value;
       return 0;
     case effGetProgram: return t->program;
-    case effGetProgramName: strcpy((char*)ptr, kPrograms[t->program]); return 1;
+    case effGetProgramName: strcpy((char*)ptr, t->names[t->program]); return 1;
+    case effSetProgramName:
+      snprintf(t->names[t->program], sizeof t->names[0], "%s", (const char*)ptr);
+      return 1;
     case effGetProgramNameIndexed:
       if (index < 0 || index >= 3) return 0;
-      strcpy((char*)ptr, kPrograms[index]);
+      strcpy((char*)ptr, t->names[index]);
       return 1;
-    // YOV_TEST_CHUNKS=1: its settings travel as chunks (the parameters), and loading a bank selects the first
-    // program, as many plugins do (AIR's, Sylenth1): a host must select the saved program after the bank.
+    // YOV_TEST_CHUNKS=1: its settings travel as chunks (the parameters: the current program's for a program
+    // chunk, every program's for a bank), and loading a bank selects the first program, as many plugins do
+    // (AIR's, Sylenth1): a host must select the saved program after the bank.
     case effGetChunk:
-      memcpy(gChunk, gParams, sizeof gChunk);
+      if (index) {
+        memcpy(gChunk, gParams[t->program], sizeof gParams[0]);
+        *(void**)ptr = gChunk;
+        return (intptr_t)sizeof gParams[0];
+      }
+      memcpy(gChunk, gParams, sizeof gParams);
       *(void**)ptr = gChunk;
-      return (intptr_t)sizeof gChunk;
+      return (intptr_t)sizeof gParams;
     case effSetChunk:
-      if (value != (intptr_t)sizeof gChunk || !ptr) return 0;
+      if (!ptr) return 0;
+      if (index && value == (intptr_t)sizeof gParams[0]) {
+        memcpy(gParams[t->program], ptr, sizeof gParams[0]);
+        return 1;
+      }
+      if (index || value != (intptr_t)sizeof gParams) return 0;
       memcpy(gParams, ptr, sizeof gParams);
-      if (index == 0) t->program = 0;
+      t->program = 0;
       return 1;
     case effClose:
 #if defined(YOV_TEST_EDITOR)
@@ -208,10 +223,12 @@ void YOV_VSTCALL processReplacing(AEffect* e, float**, float** outs, int32_t fra
 // the value so a test can read it back.
 void YOV_VSTCALL setParameter(AEffect* e, int32_t i, float v) {
   if (i < 0 || i >= 4) return;
-  gParams[i] = v;
+  gParams[self(e)->program][i] = v;
   if (auto* t = self(e); t->host) t->host(e, audioMasterAutomate, i, 0, nullptr, v);
 }
-float YOV_VSTCALL getParameter(AEffect*, int32_t i) { return i >= 0 && i < 4 ? gParams[i] : 0.f; }
+float YOV_VSTCALL getParameter(AEffect* e, int32_t i) {
+  return i >= 0 && i < 4 ? gParams[self(e)->program][i] : 0.f;
+}
 
 }  // namespace
 

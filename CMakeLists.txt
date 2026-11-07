@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(YeOldeVST VERSION 1.4.3 LANGUAGES C CXX)
+project(YeOldeVST VERSION 1.5.0 LANGUAGES C CXX)
 
 # Windows hosts Windows VST2 DLLs (32-bit ones through a helper), Linux hosts Linux VST2 .so
 # plugins. macOS support is prepared in the platform layer but not finished.
@@ -85,6 +85,7 @@ endif()
 
 # --- core: shared by the plugin and the helper exes ---------------------------------------------
 add_library(yov_core STATIC
+  src/common/FxFile.cpp
   src/common/Json.cpp
   src/common/ModuleInfo.cpp
   src/common/PluginDb.cpp
@@ -200,11 +201,13 @@ add_library(yov_plugin_impl STATIC
   src/plugin/Gui.cpp
   src/plugin/HostedPlugin.cpp
   src/plugin/BridgeClient.cpp
+  src/plugin/FxPresets.cpp
+  src/plugin/Morph.cpp
 )
 target_link_libraries(yov_plugin_impl PUBLIC yov_core clap)
 yov_warnings(yov_plugin_impl)
 if(WIN32)
-  target_sources(yov_plugin_impl PRIVATE src/plugin/win/Win32Gui.cpp)
+  target_sources(yov_plugin_impl PRIVATE src/plugin/win/Win32Gui.cpp src/plugin/win/FileDialog.cpp)
   target_link_libraries(yov_plugin_impl PUBLIC comctl32 gdi32 uxtheme dwmapi shlwapi)
 endif()
 

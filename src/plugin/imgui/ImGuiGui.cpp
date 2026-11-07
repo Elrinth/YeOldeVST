@@ -23,6 +23,7 @@ namespace {
 
 constexpr int kToolbarH = 40;
 constexpr int kGenericRowH = 26;
+constexpr int kMorphH = 36;
 #if defined(_WIN32)
 // Segoe UI 9 / 11 / 8 pt at 96 dpi, like the Win32 GUI.
 constexpr float kFontSize = 12.f;
@@ -181,12 +182,19 @@ class ImGuiGui final : public Gui {
 
   // Pages
   void drawToolbar();
+  // The Morph strip under the toolbar (0 high when hidden).
+  int morphStripH() const;
+  void drawMorph();
   void drawBrowser();
   void drawPluginList(float x, float y, float w, float h);
   void drawGeneric();
   void drawMessage();
   void drawDialogs();
   void drawFolderPicker();
+  // The folder picker also picks preset / bank files.
+  enum class PickMode { Folder, LoadPreset, SavePreset, SaveBank };
+  void choosePresetFile(PickMode mode);
+  void presetFileChosen(PickMode mode, const std::string& path);
 
   // Widgets
   bool button(const char* id, const char* label, float x, float y, float w, float h, bool primary,
@@ -256,8 +264,11 @@ class ImGuiGui final : public Gui {
   };
   std::vector<Dialog> dialogs_;
   bool folderPicker_ = false;
+  PickMode pickMode_ = PickMode::Folder;
   std::string pickDir_;
   std::vector<std::string> pickEntries_;
+  std::vector<bool> pickIsDir_;
+  char pickName_[256] = {};  // saving: the file name
   int pickSel_ = -1;
   char pickPath_[1024] = {};
 
@@ -426,7 +437,7 @@ void ImGuiGui::preferredSize(uint32_t& w, uint32_t& h) const {
     case Page::Editor:
       if (editorW_ > 0 && editorH_ > 0) {
         w = (uint32_t)std::max(editorW_, minToolbarW);
-        h = (uint32_t)(editorH_ + S(kToolbarH));
+        h = (uint32_t)(editorH_ + S(kToolbarH) + morphStripH());
         return;
       }
       w = (uint32_t)S(640);
@@ -486,7 +497,7 @@ void ImGuiGui::applyPage() {
 void ImGuiGui::placeEditor() {
   if (!win_) return;
   bool show = pageNow_ == Page::Editor && editorOpen_;
-  int tb = S(kToolbarH);
+  int tb = S(kToolbarH) + morphStripH();
   int ew = editorW_ > 0 ? editorW_ : (int)width_;
   int eh = editorH_ > 0 ? editorH_ : (int)height_ - tb;
   win_->placeEditor(std::max(0, ((int)width_ - ew) / 2), tb, ew, eh, show || (pageNow_ == Page::Editor && !editorOpen_));
@@ -650,6 +661,7 @@ void ImGuiGui::renderFrame() {
     case Page::Editor: break;  // the plugin's own window covers the body
   }
   drawToolbar();
+  drawMorph();
   drawDialogs();
   drawFolderPicker();
   ImGui::PopFont();
@@ -760,6 +772,29 @@ void ImGuiGui::drawToolbar() {
     if (button("##view", plugin_.genericView() ? "Plugin UI" : "Generic UI", right, y, (float)S(92), bh, false)) {
       plugin_.setGenericView(!plugin_.genericView());
       applyPage();
+    }
+    right -= S(6);
+  }
+  if (h && !h->dead() && p != Page::Browser) {
+    right -= S(76);
+    if (button("##presets", "Presets", right, y, (float)S(76), bh, false,  true,
+               "Load or save the plugin's settings as a VST preset (.fxp) or bank (.fxb) file, the files VST "
+               "hosts of the time used."))
+      ImGui::OpenPopup("##presetmenu");
+    ImGui::SetNextWindowPos(ImVec2(right, y + bh + S(2)));
+    if (ImGui::BeginPopup("##presetmenu")) {
+      if (ImGui::MenuItem("Load preset or bank...")) choosePresetFile(PickMode::LoadPreset);
+      ImGui::Separator();
+      if (ImGui::MenuItem("Save preset (.fxp)...")) choosePresetFile(PickMode::SavePreset);
+      if (ImGui::MenuItem("Save bank (.fxb)...")) choosePresetFile(PickMode::SaveBank);
+      ImGui::Separator();
+      if (ImGui::MenuItem("Morph and mutate", nullptr, plugin_.morphShown())) {
+        plugin_.setMorphShown(!plugin_.morphShown());
+        requestSize();
+        placeEditor();
+        dirty_ = true;
+      }
+      ImGui::EndPopup();
     }
     right -= S(6);
   }
@@ -1132,10 +1167,85 @@ void ImGuiGui::selectRow(int row, bool scroll) {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Morph strip: [Set A] [Set B] [A ---- B] [Breed] [Mutate] [Undo]
+
+int ImGuiGui::morphStripH() const {
+  auto h = plugin_.hosted();
+  bool show = plugin_.morphShown() && h && !h->dead() && (pageNow_ == Page::Editor || pageNow_ == Page::Generic);
+  return show ? S(kMorphH) : 0;
+}
+
+void ImGuiGui::drawMorph() {
+  const int strip = morphStripH();
+  if (!strip) return;
+  auto* dl = ImGui::GetWindowDrawList();
+  float w = (float)width_, tb = (float)S(kToolbarH), pad = (float)S(8), bh = (float)S(26);
+  float y = std::floor(tb + (strip - bh) / 2);
+  dl->AddRectFilled(ImVec2(0, tb), ImVec2(w, tb + strip), col(palette::kPanel));
+  dl->AddRectFilled(ImVec2(0, tb + strip - 1), ImVec2(w, tb + strip), col(palette::kBorder));
+  const bool avail = plugin_.morphAvailable(), ready = plugin_.morphReady();
+  float x = pad, bw = (float)S(64);
+  if (button("##seta", "Set A", x, y, bw, bh, false, avail,
+             "Remember the plugin's current sound (every parameter) as A."))
+    plugin_.morphSet(0);
+  x += bw + S(6);
+  if (button("##setb", "Set B", x, y, bw, bh, false, avail,
+             "Remember the plugin's current sound (every parameter) as B."))
+    plugin_.morphSet(1);
+  x += bw + S(6);
+  float r = w - pad, aw = (float)S(70);
+  r -= aw;
+  if (button("##undo", "Undo", r, y, aw, bh, false, avail && plugin_.morphCanUndo(),
+             "Go back to the sound before the last Breed, Mutate or slider move."))
+    plugin_.morphUndo();
+  r -= aw + S(6);
+  if (button("##mutate", "Mutate", r, y, aw, bh, false, avail, "Move every parameter a little (up to 15%), at random."))
+    plugin_.morphMutate();
+  r -= aw + S(6);
+  if (button("##breed", "Breed", r, y, aw, bh, false, ready,
+             "A child of A and B: each parameter comes from one or the other, at random."))
+    plugin_.morphBreed();
+
+  // The A-B slider, between the labels.
+  float l0 = x + S(4), r0 = r - S(10), label = (float)S(18);
+  if (r0 - l0 < label * 2 + S(20)) return;
+  ImGui::PushFont(fontBold_, kFontSize);
+  auto mark = [&](const char* t, float cx, bool set) {
+    ImVec2 ts = ImGui::CalcTextSize(t);
+    dl->AddText(ImVec2(std::floor(cx - ts.x / 2), std::floor(y + (bh - ts.y) / 2)), col(set ? palette::kText : palette::kGrey), t);
+  };
+  mark("A", l0 + label / 2, plugin_.morphHas(0));
+  mark("B", r0 - label / 2, plugin_.morphHas(1));
+  ImGui::PopFont();
+  float tl = l0 + label + S(6), tr = r0 - label - S(6), cy = y + bh / 2;
+  ImGui::SetCursorPos(ImVec2(tl - S(6), y));
+  ImGui::InvisibleButton("##morph", ImVec2(tr - tl + S(12), bh));
+  ImGui::SetItemTooltip("Blend every parameter between A and B. Set both first.");
+  if (ready) {
+    if (ImGui::IsItemActivated()) plugin_.morphBeginDrag();  // the whole drag is one undo step
+    if (ImGui::IsItemActivated() || (ImGui::IsItemActive() && ImGui::GetIO().MouseDelta.x != 0))
+      plugin_.morphTo((ImGui::GetMousePos().x - tl) / (tr - tl));
+  }
+  dl->AddRectFilled(ImVec2(tl, cy - S(3)), ImVec2(tr, cy + S(3)), col(palette::kCtrl), (float)S(3));
+  if (!ready) {
+    ImGui::PushFont(font_, kFontSizeSmall);
+    const char* t = "Set A and B to morph between them";
+    ImVec2 ts = ImGui::CalcTextSize(t);
+    dl->AddText(ImVec2(std::floor((tl + tr - ts.x) / 2), std::floor(cy - ts.y / 2)), col(palette::kDim), t);
+    ImGui::PopFont();
+    return;
+  }
+  float fx = tl + (tr - tl) * plugin_.morphPos();
+  if (fx > tl + 1) dl->AddRectFilled(ImVec2(tl, cy - S(3)), ImVec2(fx, cy + S(3)), col(palette::kAccent), (float)S(3));
+  uint32_t knob = ImGui::IsItemActive() ? palette::kAccent : palette::kText;
+  dl->AddRectFilled(ImVec2(fx - S(5), cy - S(8)), ImVec2(fx + S(5), cy + S(8)), col(knob), (float)S(2));
+}
+
+// ---------------------------------------------------------------------------------------------
 // Generic editor
 
 void ImGuiGui::drawGeneric() {
-  float top = (float)S(kToolbarH);
+  float top = (float)(S(kToolbarH) + morphStripH());
   float w = (float)width_, h = (float)height_ - top;
   auto hp = plugin_.hosted();
   auto& names = plugin_.paramNames();
@@ -1315,14 +1425,27 @@ void ImGuiGui::drawDialogs() {
 
 void ImGuiGui::drawFolderPicker() {
   if (!folderPicker_) return;
+  const bool files = pickMode_ != PickMode::Folder;
+  const bool saving = pickMode_ == PickMode::SavePreset || pickMode_ == PickMode::SaveBank;
+  const char* ext = pickMode_ == PickMode::SaveBank ? ".fxb" : ".fxp";
+  auto wanted = [&](const std::string& name) {
+    if (pickMode_ == PickMode::LoadPreset) return endsWithNoCase(name, ".fxp") || endsWithNoCase(name, ".fxb");
+    return saving && endsWithNoCase(name, ext);
+  };
   auto list = [&] {
     pickEntries_.clear();
+    pickIsDir_.clear();
     std::vector<DirEntry> es;
-    if (listDir(pickDir_, es))
+    if (listDir(pickDir_, es)) {
+      std::sort(es.begin(), es.end(), [](const DirEntry& a, const DirEntry& b) {
+        return a.isDir != b.isDir ? a.isDir : foldCase(a.name) < foldCase(b.name);  // folders first
+      });
       for (auto& e : es)
-        if (e.isDir && !e.name.empty() && e.name[0] != '.') pickEntries_.push_back(e.name);
-    std::sort(pickEntries_.begin(), pickEntries_.end(),
-              [](const std::string& a, const std::string& b) { return foldCase(a) < foldCase(b); });
+        if (!e.name.empty() && e.name[0] != '.' && (e.isDir || (files && wanted(e.name)))) {
+          pickEntries_.push_back(e.name);
+          pickIsDir_.push_back(e.isDir);
+        }
+    }
     pickSel_ = -1;
     snprintf(pickPath_, sizeof pickPath_, "%s", pickDir_.c_str());
   };
@@ -1339,7 +1462,10 @@ void ImGuiGui::drawFolderPicker() {
   if (ImGui::BeginPopupModal("##folderpicker", nullptr,
                              ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
                                  ImGuiWindowFlags_NoSavedSettings)) {
-    std::string title = std::string("Choose a folder with ") + pluginFileKind();
+    std::string title = pickMode_ == PickMode::LoadPreset   ? std::string("Load a preset (.fxp) or bank (.fxb)")
+                        : pickMode_ == PickMode::SavePreset ? std::string("Save the preset as")
+                        : pickMode_ == PickMode::SaveBank   ? std::string("Save the bank as")
+                                                            : std::string("Choose a folder with ") + pluginFileKind();
     ImGui::PushFont(fontBold_, kFontSize);
     ImGui::TextUnformatted(title.c_str());
     ImGui::PopFont();
@@ -1360,20 +1486,26 @@ void ImGuiGui::drawFolderPicker() {
         list();
       }
     }
-    float listH = ImGui::GetContentRegionAvail().y - bh - S(12);
+    float nameH = saving ? ImGui::GetFrameHeight() + S(6) : 0.f;
+    float listH = ImGui::GetContentRegionAvail().y - bh - S(12) - nameH;
     ImGui::SetCursorPosY(py + ImGui::GetFrameHeight() + S(6));
     ImGui::PushStyleColor(ImGuiCol_ChildBg, colv(palette::kCtrl));
-    std::string enter;
+    std::string enter, picked;
     if (ImGui::BeginChild("##pickentries", ImVec2(avail, listH))) {
       for (int i = 0; i < (int)pickEntries_.size(); ++i) {
         ImGui::PushID(i);
-        if (ImGui::Selectable(pickEntries_[i].c_str(), pickSel_ == i, ImGuiSelectableFlags_AllowDoubleClick)) {
+        std::string label = files && pickIsDir_[i] ? pickEntries_[i] + "/" : pickEntries_[i];
+        if (ImGui::Selectable(label.c_str(), pickSel_ == i, ImGuiSelectableFlags_AllowDoubleClick)) {
           pickSel_ = i;
-          if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) enter = pickEntries_[i];
+          if (saving && !pickIsDir_[i]) snprintf(pickName_, sizeof pickName_, "%s", pickEntries_[i].c_str());
+          if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+            if (pickIsDir_[i]) enter = pickEntries_[i];
+            else picked = pickEntries_[i];
+          }
         }
         ImGui::PopID();
       }
-      if (pickEntries_.empty()) ImGui::TextDisabled("(no subfolders)");
+      if (pickEntries_.empty()) ImGui::TextDisabled(files ? "(no preset files or folders)" : "(no subfolders)");
     }
     ImGui::EndChild();
     ImGui::PopStyleColor();
@@ -1381,16 +1513,37 @@ void ImGuiGui::drawFolderPicker() {
       pickDir_ = joinPath(pickDir_, enter);
       list();
     }
+    if (saving) {
+      ImGui::SetCursorPosY(ImGui::GetCursorPosY() + S(6));
+      ImGui::SetNextItemWidth(avail);
+      if (ImGui::InputTextWithHint("##pickname", "File name", pickName_, sizeof pickName_,
+                                   ImGuiInputTextFlags_EnterReturnsTrue) &&
+          pickName_[0])
+        picked = pickName_;
+    }
     float by = ImGui::GetCursorPosY() + S(6);
     float right = ImGui::GetCursorPosX() + avail;
     bool close = false;
     if (button("##pickcancel", "Cancel", right - bw, by, bw, bh, false) || ImGui::IsKeyPressed(ImGuiKey_Escape))
       close = true;
-    if (button("##pickok", "Add folder", right - bw * 2 - S(6), by, bw, bh, true)) {
-      std::string chosen = pickSel_ >= 0 && pickSel_ < (int)pickEntries_.size() ? joinPath(pickDir_, pickEntries_[pickSel_])
-                                                                                : pickDir_;
+    const bool fileSelected = pickSel_ >= 0 && pickSel_ < (int)pickEntries_.size() && !pickIsDir_[pickSel_];
+    const char* okText = !files ? "Add folder" : saving ? "Save" : "Load";
+    const bool okEnabled = !files || (saving ? pickName_[0] != 0 : fileSelected);
+    if (button("##pickok", okText, right - bw * 2 - S(6), by, bw, bh, true, okEnabled)) {
+      if (!files) {
+        std::string chosen = pickSel_ >= 0 && pickSel_ < (int)pickEntries_.size() ? joinPath(pickDir_, pickEntries_[pickSel_])
+                                                                                  : pickDir_;
+        close = true;
+        addFolderPath(chosen);
+      } else {
+        picked = saving ? std::string(pickName_) : pickEntries_[pickSel_];
+      }
+    }
+    if (!picked.empty()) {
+      std::string path = joinPath(pickDir_, picked);
+      if (saving && !endsWithNoCase(path, ext)) path += ext;
       close = true;
-      addFolderPath(chosen);
+      presetFileChosen(pickMode_, path);
     }
     if (close) {
       folderPicker_ = false;
@@ -1400,6 +1553,56 @@ void ImGuiGui::drawFolderPicker() {
   }
   ImGui::PopStyleColor();
   ImGui::PopStyleVar();
+}
+
+void ImGuiGui::choosePresetFile(PickMode mode) {
+  auto& st = Shared::get().settings;
+  const bool bank = mode == PickMode::SaveBank;
+  std::string path;
+  if (win_) {
+    bool shown = false, got = false;
+    if (mode == PickMode::LoadPreset) got = win_->pickPresetFileToLoad(st.presetFolder, path, shown);
+    else got = win_->pickPresetFileToSave(bank, st.presetFolder, plugin_.presetFileName(bank), path, shown);
+    if (got) presetFileChosen(mode, path);
+    if (shown) return;
+  }
+  // Our own picker: in the folder used last, or at home.
+  pickDir_ = st.presetFolder;
+  if (pickDir_.empty() || !dirExists(pickDir_)) {
+    getEnv("HOME", pickDir_);
+    if (pickDir_.empty()) getEnv("USERPROFILE", pickDir_);
+  }
+  if (pickDir_.empty()) pickDir_ = "/";
+  snprintf(pickName_, sizeof pickName_, "%s", mode == PickMode::LoadPreset ? "" : plugin_.presetFileName(bank).c_str());
+  pickMode_ = mode;
+  folderPicker_ = true;
+  dirty_ = true;
+}
+
+void ImGuiGui::presetFileChosen(PickMode mode, const std::string& path) {
+  auto& st = Shared::get().settings;
+  st.presetFolder = dirOf(path);
+  st.save();
+  auto run = [this, mode, path] {
+    std::string err;
+    bool ok = mode == PickMode::LoadPreset ? plugin_.loadPresetFile(path, err)
+                                           : plugin_.savePresetFile(path, mode == PickMode::SaveBank, err);
+    if (mode == PickMode::LoadPreset) {
+      genTexts_.clear();
+      genValues_.clear();
+      refreshPrograms();
+    }
+    if (!ok) message(err, 2);
+    dirty_ = true;
+  };
+  // The system's dialog asked already; ours did not.
+  if (mode != PickMode::LoadPreset && folderPicker_ && fileExists(path)) {
+    message(fileNameOf(path) + " already exists. Replace it?", 1, 1, [run](int r) {
+      if (r == 0) run();
+    });
+    return;
+  }
+  run();
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1430,6 +1633,7 @@ void ImGuiGui::addFolder() {
     if (pickDir_.empty()) getEnv("USERPROFILE", pickDir_);
   }
   if (pickDir_.empty()) pickDir_ = "/";
+  pickMode_ = PickMode::Folder;
   folderPicker_ = true;
   dirty_ = true;
 }

@@ -31,6 +31,8 @@ std::string ansiPath(const std::string& utf8Path);
 // A string an old plugin wrote into a char buffer, as UTF-8: plugins of that era used the ANSI
 // code page (Windows) or Latin-1, not UTF-8. Stops at the terminator; trims.
 std::string fromPluginString(const char* buf, size_t cap);
+// The other way: UTF-8 text in the code page such a plugin (or its preset files) reads.
+std::string toPluginString(const std::string& utf8);
 bool endsWithNoCase(std::string_view s, std::string_view suffix);
 bool containsNoCase(std::string_view haystack, std::string_view needle);
 std::string trim(std::string_view s);

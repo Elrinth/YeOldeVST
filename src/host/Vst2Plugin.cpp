@@ -336,6 +336,14 @@ std::string Vst2Plugin::dispatchString(int32_t op, int32_t index) {
   return fromPluginString(buf, sizeof buf);
 }
 
+void Vst2Plugin::setProgramName(const std::string& utf8) {
+  // Program names are 24 characters (kVstMaxProgNameLen); a longer one can overrun the plugin's own.
+  char buf[1024] = {};
+  std::string s = toPluginString(utf8);
+  std::memcpy(buf, s.data(), std::min<size_t>(s.size(), 24));
+  dispatch(effSetProgramName, 0, 0, buf, 0.f);
+}
+
 float Vst2Plugin::getParameter(int32_t index) {
   if (!fx_ || dead() || index < 0 || index >= fx_->numParams) return 0.f;
   float v = 0.f;
@@ -369,6 +377,7 @@ int32_t Vst2Plugin::numOutputs() const { return fx_ ? fx_->numOutputs : 0; }
 int32_t Vst2Plugin::numParams() const { return fx_ ? fx_->numParams : 0; }
 int32_t Vst2Plugin::numPrograms() const { return fx_ ? fx_->numPrograms : 0; }
 int32_t Vst2Plugin::uniqueId() const { return fx_ ? fx_->uniqueID : 0; }
+int32_t Vst2Plugin::version() const { return fx_ ? fx_->version : 0; }
 int32_t Vst2Plugin::initialDelay() const { return fx_ ? fx_->initialDelay : 0; }
 
 void Vst2Plugin::setSampleRate(double sr) {

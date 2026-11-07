@@ -80,6 +80,7 @@ struct Settings {
   bool hiddenDesktop = true;
   int timeoutSec = 30;
   int parallel = 4;
+  std::string presetFolder;  // where preset / bank files were last loaded or saved
 
   static std::string filePath();
   void load();

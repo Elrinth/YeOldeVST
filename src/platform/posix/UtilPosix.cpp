@@ -153,6 +153,17 @@ std::string fromPluginString(const char* buf, size_t cap) {
   return trim(s);
 }
 
+std::string toPluginString(const std::string& utf8) {
+  // Latin-1, as fromPluginString reads it back; text Latin-1 cannot hold stays UTF-8.
+  std::string out;
+  for (size_t i = 0; i < utf8.size();) {
+    int32_t cp = decodeUtf8(utf8, i);
+    if (cp < 0 || cp > 0xFF) return utf8;
+    out += char(cp);
+  }
+  return out;
+}
+
 std::string appDataDir() {
   std::string d;
   if (!getEnv("YEOLDEVST_DATA_DIR", d) || d.empty()) {

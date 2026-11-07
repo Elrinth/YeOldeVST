@@ -86,6 +86,19 @@ std::string fromPluginString(const char* buf, size_t cap) {
   return trim(s);
 }
 
+std::string toPluginString(const std::string& utf8) {
+  bool ascii = true;
+  for (unsigned char c : utf8)
+    if (c >= 0x80) ascii = false;
+  if (ascii) return utf8;
+  std::wstring w = widen(utf8);
+  int n = WideCharToMultiByte(CP_ACP, 0, w.data(), (int)w.size(), nullptr, 0, nullptr, nullptr);
+  if (n <= 0) return utf8;
+  std::string s((size_t)n, '\0');
+  WideCharToMultiByte(CP_ACP, 0, w.data(), (int)w.size(), s.data(), n, nullptr, nullptr);
+  return s;
+}
+
 static std::string knownFolder(REFKNOWNFOLDERID id) {
   PWSTR p = nullptr;
   std::string r;

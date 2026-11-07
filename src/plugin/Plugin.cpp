@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 
 using namespace vst2;
@@ -316,6 +317,27 @@ bool Plugin::init() {
     rec.arch = archName(readModuleInfo(rec.path).arch);
     std::string err;
     if (!loadVst(rec, false, err)) logLine("autoload failed: %s", err.c_str());
+    // And a preset or bank file into it (YEOLDEVST_TEST_FX_SAVE writes one when the instance goes).
+    std::string fx;
+    if (getEnv("YEOLDEVST_TEST_FX_LOAD", fx) && !fx.empty() && !loadPresetFile(fx, err))
+      logLine("test preset load failed: %s", err.c_str());
+    // YEOLDEVST_TEST_MORPH="<a.fxp>;<b.fxp>;<op>": the two presets as A and B, then op: a morph position, breed or
+    // mutate. The Morph strip shows.
+    std::string morph;
+    if (getEnv("YEOLDEVST_TEST_MORPH", morph) && !morph.empty()) {
+      size_t s1 = morph.find(';'), s2 = morph.find(';', s1 == std::string::npos ? s1 : s1 + 1);
+      if (s1 != std::string::npos && s2 != std::string::npos) {
+        std::string op = morph.substr(s2 + 1);
+        if (!loadPresetFile(morph.substr(0, s1), err)) logLine("test morph A failed: %s", err.c_str());
+        morphSet(0);
+        if (!loadPresetFile(morph.substr(s1 + 1, s2 - s1 - 1), err)) logLine("test morph B failed: %s", err.c_str());
+        morphSet(1);
+        setMorphShown(true);
+        if (op == "breed") morphBreed();
+        else if (op == "mutate") morphMutate();
+        else morphTo((float)std::atof(op.c_str()));
+      }
+    }
     initializing_ = false;
   }
   return true;
@@ -323,6 +345,9 @@ bool Plugin::init() {
 
 void Plugin::destroy() {
   gui_.reset();
+  std::string fx, err;
+  if (getEnv("YEOLDEVST_TEST_FX_SAVE", fx) && !fx.empty() && !savePresetFile(fx, endsWithNoCase(fx, ".fxb"), err))
+    logLine("test preset save failed: %s", err.c_str());
   if (slot_) {
     std::unique_ptr<Slot> old;
     {
@@ -432,6 +457,7 @@ bool Plugin::loadVst(const PluginRecord& rec, bool sandboxed, std::string& error
 
   loaded_ = rec;
   loadedSandboxed_ = is32 || sandboxed;
+  morphClear();
   if (loaded_.name.empty()) loaded_.name = hosted()->info().name;
   missingState_.clear();
   missingText_.clear();
@@ -456,6 +482,7 @@ void Plugin::unloadVst() {
   installSlot(nullptr);
   loaded_ = PluginRecord{};
   paramNames_.clear();
+  morphClear();
   refreshPrograms(true);
   notifyParamsChanged(true);
   if (active_) host_->request_restart(host_);
@@ -1082,6 +1109,18 @@ std::string Plugin::buildStateJson() {
     for (int i = 0; i < h->info().numParams && i < 100000; ++i) params.push((double)h->getParameter(i));
     j["params"] = std::move(params);
   }
+  if (morphHas(0) || morphHas(1) || morph_.shown) {
+    Json m = Json::object();
+    for (int slot = 0; slot < 2; ++slot) {
+      if (!morphHas(slot)) continue;
+      Json v = Json::array();
+      for (float x : slot ? morph_.b : morph_.a) v.push((double)x);
+      m[slot ? "b" : "a"] = std::move(v);
+    }
+    m["pos"] = (double)morph_.pos;
+    m["shown"] = morph_.shown;
+    j["morph"] = std::move(m);
+  }
   return j.dump();
 }
 
@@ -1147,6 +1186,18 @@ bool Plugin::applyStateJson(const std::string& text, std::string& error) {
     auto& params = j.get("params").elements();
     for (size_t i = 0; i < params.size() && (int)i < h->info().numParams; ++i)
       h->setParameter((int32_t)i, (float)params[i].asNumber());
+  }
+  if (j.has("morph")) {
+    const Json& m = j.get("morph");
+    for (int slot = 0; slot < 2; ++slot) {
+      auto& src = m.get(slot ? "b" : "a").elements();
+      if (src.size() != (size_t)h->info().numParams) continue;
+      auto& dst = slot ? morph_.b : morph_.a;
+      dst.clear();
+      for (auto& x : src) dst.push_back((float)x.asNumber());
+    }
+    morph_.pos = std::clamp((float)m.get("pos").asNumber(0.5), 0.f, 1.f);
+    morph_.shown = m.get("shown").asBool();
   }
   rebuildParamNames();
   refreshPrograms(!initializing_);

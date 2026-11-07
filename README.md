@@ -84,6 +84,17 @@ Linux, a native Linux VST2 in the Dear ImGui version of the window:
   the plugin's own threads can't be caught. Use sandboxed mode for plugins you don't trust.
 - **Plugin editor or generic sliders.** You get the plugin's own editor, or a generic slider view
   for plugins without one (or whose editor is broken). The toolbar has a preset picker.
+- **Preset and bank files.** *Presets* in the toolbar loads and saves Steinberg's `.fxp` (one
+  preset) and `.fxb` (every program) files, the ones VST hosts of the time wrote. Old sound banks
+  load straight into the plugin. Both kinds work: files of parameter values, and files of the
+  plugin's own data (chunks). A file made for another plugin is refused, with that plugin's ID in
+  the message.
+- **Morph and mutate.** *Presets → Morph and mutate* adds a strip under the toolbar. *Set A* and
+  *Set B* remember two sounds (every parameter); the slider blends between them, *Breed* makes a
+  child of the two (each parameter from A or B, at random), *Mutate* moves every parameter a
+  little at random, and *Undo* steps back. A and B are saved with the project. It works on the
+  plugin's parameters, so it suits plugins whose sound is in their parameters (most synths of the
+  time); stepped settings such as waveform switches jump instead of gliding.
 - **DAW integration:**
   - parameter automation: up to 1024 parameters, named after the plugin's own
   - full state recall, using the chunk, or parameters plus the current program
@@ -118,12 +129,12 @@ the VST3 build gets them from the host's run loop).
 Download the build for your system from the
 [Releases page](https://github.com/Elrinth/YeOldeVST/releases) and unpack it.
 
-**Windows** (`YeOldeVST-1.4.3-win64.zip`): copy `YeOldeVST.clap` to
+**Windows** (`YeOldeVST-1.5.0-win64.zip`): copy `YeOldeVST.clap` to
 `%LOCALAPPDATA%\Programs\Common\CLAP` or `C:\Program Files\Common Files\CLAP`. Copy the
 `YeOldeVST.vst3` folder to `%LOCALAPPDATA%\Programs\Common\VST3` or
 `C:\Program Files\Common Files\VST3`.
 
-**Linux** (`YeOldeVST-1.4.3-linux-x86_64.tar.gz`, x86_64, glibc 2.35 or newer: Ubuntu 22.04,
+**Linux** (`YeOldeVST-1.5.0-linux-x86_64.tar.gz`, x86_64, glibc 2.35 or newer: Ubuntu 22.04,
 Debian 12, Fedora 36 and later): copy `YeOldeVST.clap` to `~/.clap` (or `/usr/lib/clap`) and the
 `YeOldeVST.vst3` folder to `~/.vst3` (or `/usr/lib/vst3`). It hosts native Linux VST2 plugins
 (`.so`); the usual Linux VST2 folders that exist (`~/.vst`, `~/.lxvst`, `/usr/lib/vst`,

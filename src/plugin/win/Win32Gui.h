@@ -51,6 +51,13 @@ class Win32Gui final : public Gui {
   static LRESULT CALLBACK rootProc(HWND, UINT, WPARAM, LPARAM);
   static LRESULT CALLBACK pageProc(HWND, UINT, WPARAM, LPARAM);
   static LRESULT CALLBACK genericProc(HWND, UINT, WPARAM, LPARAM);
+  static LRESULT CALLBACK morphProc(HWND, UINT, WPARAM, LPARAM);
+  LRESULT onMorph(HWND, UINT, WPARAM, LPARAM);
+  // The Morph strip under the toolbar: its height (0 when hidden), its controls' states, its slider.
+  int morphStripH() const;
+  void refreshMorph();
+  void paintMorph(HDC dc, const RECT& rc);
+  void morphFromX(int x);
   static LRESULT CALLBACK listSubclass(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
   LRESULT onRoot(HWND, UINT, WPARAM, LPARAM);
   LRESULT onPage(HWND, UINT, WPARAM, LPARAM);
@@ -74,6 +81,7 @@ class Win32Gui final : public Gui {
   void loadSelected(bool sandboxed);
   void loadRecord(const PluginRecord& r, bool sandboxed);
   void showContextMenu(int x, int y);
+  void showPresetMenu();
   void refreshList();
   void refreshFolders();
   void refreshPrograms();
@@ -109,6 +117,10 @@ class Win32Gui final : public Gui {
 
   // toolbar
   HWND btnBrowse_ = nullptr, cmbProgram_ = nullptr, btnView_ = nullptr, btnUnload_ = nullptr, btnReload_ = nullptr;
+  HWND btnPresets_ = nullptr;
+  HWND morph_ = nullptr;  // the A-B slider
+  HWND btnSetA_ = nullptr, btnSetB_ = nullptr, btnBreed_ = nullptr, btnMutate_ = nullptr, btnUndo_ = nullptr;
+  bool morphDrag_ = false;
   // browser page
   HWND lstFolders_ = nullptr, btnAddFolder_ = nullptr, btnRemoveFolder_ = nullptr;
   HWND btnScan_ = nullptr, btnRescan_ = nullptr, btnRetry_ = nullptr, btnStop_ = nullptr;

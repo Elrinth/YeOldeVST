@@ -14,6 +14,7 @@ namespace yov {
 struct HostedInfo {
   std::string name, vendor, product;
   int32_t uniqueId = 0;
+  int32_t version = 0;  // AEffect::version (what preset files store as fxVersion)
   int32_t numInputs = 0, numOutputs = 0, numParams = 0, numPrograms = 0;
   int32_t initialDelay = 0;
   int32_t tailSamples = 0;
@@ -50,6 +51,13 @@ class HostedPlugin {
   // Program ("preset") chunk preferred, bank chunk as fallback; isPreset tells which one.
   virtual bool getChunk(std::vector<uint8_t>& out, bool& isPreset) = 0;
   virtual bool setChunk(const std::vector<uint8_t>& data, bool isPreset) = 0;
+  // Preset and bank files: exactly the chunk asked for (the current program's, or the bank's).
+  virtual bool getChunkOf(bool isPreset, std::vector<uint8_t>& out) = 0;
+  // Names the current program (UTF-8).
+  virtual void setProgramName(const std::string& name) = 0;
+  // Every parameter from index 0, set before this returns (setParameter on a busy bridge waits for
+  // the next audio block, which would land in whichever program is current by then).
+  virtual void setParameters(const std::vector<float>& values) = 0;
 
   // Any thread
   virtual float getParameter(int32_t index) = 0;

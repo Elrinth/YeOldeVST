@@ -21,7 +21,7 @@
 namespace yov::bridge {
 
 constexpr uint32_t kMagic = 0x594F5642;  // 'YOVB'
-constexpr uint32_t kVersion = 3;
+constexpr uint32_t kVersion = 4;
 
 constexpr uint32_t kCtrlDataSize = 1u << 20;  // larger payloads travel in a separate mapping
 constexpr uint32_t kMaxChannels = 64;         // per direction
@@ -54,6 +54,8 @@ enum Op : uint32_t {
   OpRefreshParams,    // re-read all parameter values into the cache
   OpQuit,
   OpParamNames,       // index: count -> data: names separated by '\0'
+  OpSetProgramName,   // data: name (utf-8)
+  OpSetParams,        // data: floats for parameters 0..n-1
 };
 
 #pragma pack(push, 8)
@@ -66,6 +68,7 @@ struct Info {
   int32_t numInputs, numOutputs, numParams, numPrograms;
   int32_t initialDelay, tailSamples;
   int32_t isSynth, hasEditor, usesChunks;
+  int32_t version;
 };
 
 struct Ctrl {

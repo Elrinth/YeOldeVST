@@ -5,6 +5,7 @@
 
 #include "common/Util.h"
 #include "plugin/Plugin.h"
+#include "plugin/win/FileDialog.h"
 
 #include <commctrl.h>
 #include <dwmapi.h>
@@ -58,16 +59,27 @@ enum : int {
   ID_LIST,
   ID_LOAD,
   ID_LOAD_SANDBOXED,
+  ID_PRESETS,
+  ID_SET_A,
+  ID_SET_B,
+  ID_BREED,
+  ID_MUTATE,
+  ID_UNDO,
   ID_CTX_LOAD = 300,
   ID_CTX_LOAD_SANDBOXED,
   ID_CTX_RESCAN,
   ID_CTX_EXPLORE,
   ID_CTX_COPY,
   ID_CTX_TOGGLE,
+  ID_PRESET_LOAD = 320,
+  ID_PRESET_SAVE,
+  ID_BANK_SAVE,
+  ID_MORPH_TOGGLE,
 };
 
 constexpr UINT_PTR kTimerId = 1;
 constexpr int kToolbarH = 40;
+constexpr int kMorphH = 36;
 constexpr int kGenericRowH = 26;
 
 std::wstring classSuffix() {
@@ -80,6 +92,7 @@ const std::wstring kRootClass = L"YeOldeVST_Root" + classSuffix();
 const std::wstring kPageClass = L"YeOldeVST_Page" + classSuffix();
 const std::wstring kGenericClass = L"YeOldeVST_Generic" + classSuffix();
 const std::wstring kEditorClass = L"YeOldeVST_Editor" + classSuffix();
+const std::wstring kMorphClass = L"YeOldeVST_Morph" + classSuffix();
 bool gClassesRegistered = false;
 
 HINSTANCE moduleInstance() {
@@ -165,6 +178,7 @@ void Win32Gui::unregisterClasses() {
   UnregisterClassW(kPageClass.c_str(), hi);
   UnregisterClassW(kGenericClass.c_str(), hi);
   UnregisterClassW(kEditorClass.c_str(), hi);
+  UnregisterClassW(kMorphClass.c_str(), hi);
   gClassesRegistered = false;
 }
 
@@ -190,6 +204,10 @@ Win32Gui::Win32Gui(Plugin& plugin) : plugin_(plugin) {
     wc.lpszClassName = kEditorClass.c_str();
     wc.lpfnWndProc = editorHostProc;
     wc.style = 0;
+    RegisterClassExW(&wc);
+    wc.lpszClassName = kMorphClass.c_str();
+    wc.lpfnWndProc = morphProc;
+    wc.style = CS_HREDRAW | CS_VREDRAW;
     RegisterClassExW(&wc);
     gClassesRegistered = true;
   }
@@ -293,7 +311,7 @@ void Win32Gui::preferredSize(uint32_t& w, uint32_t& h) const {
     case Page::Editor:
       if (editorW_ > 0 && editorH_ > 0) {
         w = (uint32_t)std::max(editorW_, minToolbarW);
-        h = (uint32_t)(editorH_ + S(kToolbarH));
+        h = (uint32_t)(editorH_ + S(kToolbarH) + morphStripH());
         return;
       }
       w = (uint32_t)S(640);
@@ -349,6 +367,13 @@ void Win32Gui::createControls() {
   btnView_ = button(root_, L"Generic UI", ID_VIEW);
   btnUnload_ = button(root_, L"Unload", ID_UNLOAD);
   btnReload_ = button(root_, L"Reload plugin", ID_RELOAD);
+  btnPresets_ = button(root_, L"Presets", ID_PRESETS);
+  btnSetA_ = button(root_, L"Set A", ID_SET_A);
+  btnSetB_ = button(root_, L"Set B", ID_SET_B);
+  btnBreed_ = button(root_, L"Breed", ID_BREED);
+  btnMutate_ = button(root_, L"Mutate", ID_MUTATE);
+  btnUndo_ = button(root_, L"Undo", ID_UNDO);
+  morph_ = CreateWindowExW(0, kMorphClass.c_str(), L"", WS_CHILD, 0, 0, 10, 10, root_, nullptr, hi, this);
 
   // pages
   page_ = CreateWindowExW(WS_EX_CONTROLPARENT, kPageClass.c_str(), L"", WS_CHILD | WS_CLIPCHILDREN, 0, 0, 10, 10,
@@ -436,6 +461,14 @@ void Win32Gui::createControls() {
   addTip(btnLoadSandboxed_, L"Run the plugin in a separate helper process. If it crashes, only that process dies: "
                             L"your DAW keeps running and you can reload it. 32-bit plugins always run this way.");
   addTip(btnReload_, L"Start the plugin again and restore its last saved settings.");
+  addTip(btnSetA_, L"Remember the plugin's current sound (every parameter) as A.");
+  addTip(btnSetB_, L"Remember the plugin's current sound (every parameter) as B.");
+  addTip(morph_, L"Blend every parameter between A and B. Set both first.");
+  addTip(btnBreed_, L"A child of A and B: each parameter comes from one or the other, at random.");
+  addTip(btnMutate_, L"Move every parameter a little (up to 15%), at random.");
+  addTip(btnUndo_, L"Go back to the sound before the last Breed, Mutate or slider move.");
+  addTip(btnPresets_, L"Load or save the plugin's settings as a VST preset (.fxp) or bank (.fxb) file, the files "
+                      L"VST hosts of the time used.");
 }
 
 void Win32Gui::layout() {
@@ -465,6 +498,7 @@ void Win32Gui::layout() {
   placeRight(btnUnload_, S(70), loaded && p != Page::Browser);
   bool canToggle = loaded && plugin_.hosted()->info().hasEditor && !plugin_.hosted()->dead() && p != Page::Browser;
   placeRight(btnView_, S(92), canToggle);
+  placeRight(btnPresets_, S(76), loaded && !plugin_.hosted()->dead() && p != Page::Browser);
   bool programs = loaded && !plugin_.hosted()->dead() && plugin_.hosted()->info().numPrograms > 1 &&
                   p != Page::Browser;
   int comboW = std::clamp(w / 4, S(120), S(220));
@@ -475,7 +509,25 @@ void Win32Gui::layout() {
     right -= S(6);
   }
 
-  RECT body{0, tb, w, h};
+  // Morph strip: [Set A] [Set B] [A ---- B] [Breed] [Mutate] [Undo]
+  const int strip = morphStripH();
+  for (HWND c : {btnSetA_, btnSetB_, morph_, btnBreed_, btnMutate_, btnUndo_}) ShowWindow(c, strip ? SW_SHOW : SW_HIDE);
+  if (strip) {
+    int sy = tb + (strip - bh) / 2, sx = pad, sr = w - pad;
+    for (HWND c : {btnSetA_, btnSetB_}) {
+      SetWindowPos(c, nullptr, sx, sy, S(64), bh, SWP_NOZORDER);
+      sx += S(64) + S(6);
+    }
+    for (HWND c : {btnUndo_, btnMutate_, btnBreed_}) {
+      sr -= S(70);
+      SetWindowPos(c, nullptr, sr, sy, S(70), bh, SWP_NOZORDER);
+      sr -= S(6);
+    }
+    SetWindowPos(morph_, nullptr, sx + S(4), sy, std::max(S(40), sr - sx - S(8)), bh, SWP_NOZORDER);
+    refreshMorph();
+  }
+  tb += strip;
+
   ShowWindow(page_, p == Page::Browser ? SW_SHOW : SW_HIDE);
   ShowWindow(generic_, p == Page::Generic ? SW_SHOW : SW_HIDE);
   ShowWindow(editorHost_, p == Page::Editor ? SW_SHOW : SW_HIDE);
@@ -654,6 +706,108 @@ void Win32Gui::onParamsChanged() {
   genTexts_.clear();
   refreshPrograms();
   if (generic_) InvalidateRect(generic_, nullptr, FALSE);
+  refreshMorph();
+}
+
+int Win32Gui::morphStripH() const {
+  auto h = plugin_.hosted();
+  bool show = plugin_.morphShown() && h && !h->dead() && (page_now_ == Page::Editor || page_now_ == Page::Generic);
+  return show ? S(kMorphH) : 0;
+}
+
+void Win32Gui::refreshMorph() {
+  if (!morph_) return;
+  bool avail = plugin_.morphAvailable();
+  EnableWindow(btnSetA_, avail);
+  EnableWindow(btnSetB_, avail);
+  EnableWindow(btnBreed_, plugin_.morphReady());
+  EnableWindow(btnMutate_, avail);
+  EnableWindow(btnUndo_, avail && plugin_.morphCanUndo());
+  SetWindowTextW(btnSetA_, plugin_.morphHas(0) ? L"Set A \u2022" : L"Set A");
+  SetWindowTextW(btnSetB_, plugin_.morphHas(1) ? L"Set B \u2022" : L"Set B");
+  InvalidateRect(morph_, nullptr, FALSE);
+}
+
+void Win32Gui::paintMorph(HDC dc, const RECT& rc) {
+  fillRect(dc, rc, kPanel);
+  const bool ready = plugin_.morphReady();
+  int label = S(18);
+  RECT a{rc.left, rc.top, rc.left + label, rc.bottom}, b{rc.right - label, rc.top, rc.right, rc.bottom};
+  drawText(dc, L"A", a, plugin_.morphHas(0) ? kText : kGrey, fontBold_, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+  drawText(dc, L"B", b, plugin_.morphHas(1) ? kText : kGrey, fontBold_, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+  int l = rc.left + label + S(6), r = rc.right - label - S(6), mid = (rc.top + rc.bottom) / 2;
+  RECT track{l, mid - S(3), r, mid + S(3)};
+  roundRect(dc, track, kCtrl, kCtrl, S(6));
+  if (!ready) {
+    RECT t{l, rc.top, r, rc.bottom};
+    drawText(dc, L"Set A and B to morph between them", t, kDim, fontSmall_, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    return;
+  }
+  int kx = l + (int)((r - l) * plugin_.morphPos());
+  RECT fill = track;
+  fill.right = kx;
+  if (fill.right > fill.left + 1) roundRect(dc, fill, kAccent, kAccent, S(6));
+  RECT knob{kx - S(5), mid - S(8), kx + S(5), mid + S(8)};
+  roundRect(dc, knob, morphDrag_ ? kAccent : kText, morphDrag_ ? kAccent : kText, S(4));
+}
+
+void Win32Gui::morphFromX(int x) {
+  RECT rc;
+  GetClientRect(morph_, &rc);
+  int label = S(18), l = label + S(6), r = rc.right - label - S(6);
+  plugin_.morphTo(r > l ? float(x - l) / float(r - l) : 0.f);
+  InvalidateRect(morph_, nullptr, FALSE);
+  UpdateWindow(morph_);
+}
+
+LRESULT CALLBACK Win32Gui::morphProc(HWND h, UINT m, WPARAM w, LPARAM l) {
+  if (m == WM_NCCREATE) {
+    auto cs = reinterpret_cast<CREATESTRUCTW*>(l);
+    SetWindowLongPtrW(h, GWLP_USERDATA, (LONG_PTR)cs->lpCreateParams);
+  }
+  auto self = reinterpret_cast<Win32Gui*>(GetWindowLongPtrW(h, GWLP_USERDATA));
+  return self ? self->onMorph(h, m, w, l) : DefWindowProcW(h, m, w, l);
+}
+
+LRESULT Win32Gui::onMorph(HWND h, UINT m, WPARAM w, LPARAM l) {
+  switch (m) {
+    case WM_ERASEBKGND: return 1;
+    case WM_PAINT: {
+      PAINTSTRUCT ps;
+      HDC dc = BeginPaint(h, &ps);
+      RECT rc;
+      GetClientRect(h, &rc);
+      HDC mem = CreateCompatibleDC(dc);
+      HBITMAP bmp = CreateCompatibleBitmap(dc, rc.right, rc.bottom);
+      HGDIOBJ ob = SelectObject(mem, bmp);
+      paintMorph(mem, rc);
+      BitBlt(dc, 0, 0, rc.right, rc.bottom, mem, 0, 0, SRCCOPY);
+      SelectObject(mem, ob);
+      DeleteObject(bmp);
+      DeleteDC(mem);
+      EndPaint(h, &ps);
+      return 0;
+    }
+    case WM_LBUTTONDOWN:
+      if (!plugin_.morphReady()) return 0;
+      plugin_.morphBeginDrag();  // the whole drag is one undo step
+      morphDrag_ = true;
+      SetCapture(h);
+      morphFromX(GET_X_LPARAM(l));
+      return 0;
+    case WM_MOUSEMOVE:
+      if (morphDrag_) morphFromX(GET_X_LPARAM(l));
+      return 0;
+    case WM_LBUTTONUP:
+    case WM_CAPTURECHANGED:
+      if (morphDrag_) {
+        morphDrag_ = false;
+        if (m == WM_LBUTTONUP) ReleaseCapture();
+        refreshMorph();
+      }
+      return 0;
+  }
+  return DefWindowProcW(h, m, w, l);
 }
 
 void Win32Gui::onParamValue(uint32_t) {
@@ -820,6 +974,48 @@ void Win32Gui::loadRecord(const PluginRecord& r, bool sandboxed) {
   applyPage();
 }
 
+void Win32Gui::showPresetMenu() {
+  auto h = plugin_.hosted();
+  if (!h || h->dead()) return;
+  HMENU m = CreatePopupMenu();
+  AppendMenuW(m, MF_STRING, ID_PRESET_LOAD, L"Load preset or bank...");
+  AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+  AppendMenuW(m, MF_STRING, ID_PRESET_SAVE, L"Save preset (.fxp)...");
+  AppendMenuW(m, MF_STRING, ID_BANK_SAVE, L"Save bank (.fxb)...");
+  AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+  AppendMenuW(m, MF_STRING | (plugin_.morphShown() ? MF_CHECKED : 0), ID_MORPH_TOGGLE, L"Morph and mutate");
+  RECT r;
+  GetWindowRect(btnPresets_, &r);
+  int cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN, r.left, r.bottom, 0, root_, nullptr);
+  DestroyMenu(m);
+  if (!cmd) return;
+  if (cmd == ID_MORPH_TOGGLE) {
+    plugin_.setMorphShown(!plugin_.morphShown());
+    layout();
+    requestSize();
+    return;
+  }
+  auto& st = Shared::get().settings;
+  HWND owner = GetAncestor(root_, GA_ROOT);
+  std::string path, err;
+  bool ok = true;
+  if (cmd == ID_PRESET_LOAD) {
+    if (!pickPresetFileToLoad(owner, st.presetFolder, path)) return;
+    ok = plugin_.loadPresetFile(path, err);
+    genTexts_.clear();
+    refreshPrograms();
+    InvalidateRect(generic_, nullptr, FALSE);
+  } else {
+    bool bank = cmd == ID_BANK_SAVE;
+    if (!pickPresetFileToSave(owner, bank, st.presetFolder, plugin_.presetFileName(bank), path)) return;
+    ok = plugin_.savePresetFile(path, bank, err);
+  }
+  st.presetFolder = dirOf(path);
+  st.save();
+  if (!ok) MessageBoxW(owner, W(err).c_str(), L"YeOldeVST", MB_OK | MB_ICONERROR);
+  applyPage();
+}
+
 void Win32Gui::showContextMenu(int x, int y) {
   int sel = ListView_GetNextItem(lv_, -1, LVNI_SELECTED);
   const PluginRecord* rp = model_.rowRecord(sel);
@@ -908,6 +1104,15 @@ void Win32Gui::onCommand(int id, int code, HWND) {
       browserForced_ = true;
       applyPage();
       break;
+    case ID_PRESETS: showPresetMenu(); break;
+    case ID_SET_A:
+    case ID_SET_B:
+      plugin_.morphSet(id == ID_SET_B ? 1 : 0);
+      refreshMorph();
+      break;
+    case ID_BREED: plugin_.morphBreed(); break;
+    case ID_MUTATE: plugin_.morphMutate(); break;
+    case ID_UNDO: plugin_.morphUndo(); break;
     case ID_RELOAD: {
       std::string err;
       if (!plugin_.reload(err))
@@ -1017,11 +1222,17 @@ void Win32Gui::paintRoot(HDC dc, const RECT& rc) {
   fillRect(dc, line, kBorder);
   RECT body{0, tb, rc.right, rc.bottom};
   fillRect(dc, body, kBg);
+  if (int strip = morphStripH()) {
+    RECT s{0, tb, rc.right, tb + strip};
+    fillRect(dc, s, kPanel);
+    RECT sl{0, tb + strip - 1, rc.right, tb + strip};
+    fillRect(dc, sl, kBorder);
+  }
 
   // Title area between the Plugins button and the right-hand controls.
   int left = S(8) + S(96) + S(12);
   int right = rc.right - S(8);
-  for (HWND c : {cmbProgram_, btnView_, btnUnload_}) {
+  for (HWND c : {cmbProgram_, btnPresets_, btnView_, btnUnload_}) {
     if (c && IsWindowVisible(c)) {
       RECT cr;
       GetWindowRect(c, &cr);

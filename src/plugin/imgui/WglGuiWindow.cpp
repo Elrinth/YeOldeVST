@@ -6,6 +6,7 @@
 #include "common/Util.h"
 #include "plugin/BrowserModel.h"
 #include "plugin/Plugin.h"
+#include "plugin/win/FileDialog.h"
 
 #include <imgui.h>
 
@@ -100,6 +101,15 @@ class WglGuiWindow final : public GuiWindow {
   bool editorChildSize(int& w, int& h) override;
   void destroyEditorLeftovers() override;
   bool pickFolder(const char* title, std::string& path) override;
+  bool pickPresetFileToLoad(const std::string& folder, std::string& path, bool& shown) override {
+    shown = true;
+    return yov::pickPresetFileToLoad(GetAncestor(win_, GA_ROOT), folder, path);
+  }
+  bool pickPresetFileToSave(bool bank, const std::string& folder, const std::string& name, std::string& path,
+                            bool& shown) override {
+    shown = true;
+    return yov::pickPresetFileToSave(GetAncestor(win_, GA_ROOT), bank, folder, name, path);
+  }
   void revealInFileManager(const std::string& path) override;
   int messageBox(const std::string& text, int kind, int buttons) override;
 

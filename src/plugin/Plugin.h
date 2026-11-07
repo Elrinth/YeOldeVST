@@ -59,6 +59,27 @@ class Plugin final : public HostedPlugin::Listener {
   // After a crash: start a fresh instance and restore the last known good state.
   bool reload(std::string& error);
   void setProgram(int32_t index);
+  // Steinberg's preset (.fxp) and bank (.fxb) files, for the loaded plugin. False with a reason.
+  bool loadPresetFile(const std::string& path, std::string& error);
+  bool savePresetFile(const std::string& path, bool bank, std::string& error);
+  // A file name to offer when saving: the program's name (a preset) or the plugin's (a bank).
+  std::string presetFileName(bool bank);
+
+  // Morph and mutate (Morph.cpp): two snapshots of every parameter, A and B, and what can be made of them.
+  // Each change that replaces the parameters can be undone.
+  bool morphAvailable() const;  // a live plugin with parameters
+  bool morphHas(int slot) const;  // 0 A, 1 B
+  bool morphReady() const;        // A and B both set
+  void morphSet(int slot);        // the current parameters become A / B
+  float morphPos() const { return morph_.pos; }
+  void morphBeginDrag();          // before a series of morphTo (one undo step for the drag)
+  void morphTo(float pos);        // every parameter at pos between A (0) and B (1)
+  void morphBreed();              // each parameter from A or B, at random
+  void morphMutate(float amount = 0.15f);  // each parameter moved at random by up to +-amount
+  bool morphCanUndo() const { return !morph_.undo.empty(); }
+  void morphUndo();
+  bool morphShown() const { return morph_.shown; }
+  void setMorphShown(bool s) { morph_.shown = s; }
   // The hosted plugin's programs, as the host sees them (clap-program-list.h): read again after a load, a
   // state, or a display update (at most once a second then); the host is told when they changed.
   const std::vector<std::string>& programNames() const { return programNames_; }
@@ -173,6 +194,21 @@ class Plugin final : public HostedPlugin::Listener {
   std::vector<std::string> programNames_;
   uint64_t programsReadMs_ = 0;
   bool genericView_ = false;
+  struct Morph {
+    std::vector<float> a, b;
+    float pos = 0.5f;
+    std::vector<std::vector<float>> undo;
+    bool shown = false;
+  } morph_;
+  std::vector<float> currentParams();
+  void applyParams(const std::vector<float>& values);
+  void morphPushUndo();
+  // Another plugin: its slots and undo steps go (the strip stays as it was).
+  void morphClear() {
+    bool shown = morph_.shown;
+    morph_ = Morph{};
+    morph_.shown = shown;
+  }
 
   // MIDI events for the current block
   std::vector<uint8_t> eventStore_;

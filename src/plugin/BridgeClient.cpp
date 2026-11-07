@@ -90,6 +90,15 @@ class BridgedPlugin final : public HostedPlugin {
   bool setChunk(const std::vector<uint8_t>& d, bool isPreset) override {
     return call(OpSetChunk, isPreset ? 1 : 0, 0, 0, d.data(), d.size(), nullptr, 60000) && lastResult_;
   }
+  bool getChunkOf(bool isPreset, std::vector<uint8_t>& out) override {
+    return call(OpGetChunk, isPreset ? 1 : 0, 0, 0, nullptr, 0, &out) && lastResult_ && !out.empty();
+  }
+  void setProgramName(const std::string& name) override { call(OpSetProgramName, 0, 0, 0, name.data(), name.size()); }
+  void setParameters(const std::vector<float>& values) override {
+    if (!sh_ || values.empty()) return;
+    for (size_t i = 0; i < values.size() && i < kParamCache; ++i) sh_->paramCache[i] = values[i];
+    call(OpSetParams, 0, 0, 0, values.data(), values.size() * sizeof(float), nullptr, 60000);
+  }
 
   float getParameter(int32_t i) override {
     return (sh_ && i >= 0 && i < (int32_t)kParamCache) ? sh_->paramCache[i] : 0.f;
@@ -147,6 +156,7 @@ class BridgedPlugin final : public HostedPlugin {
     info_.vendor.assign(i.vendor, strnlen(i.vendor, sizeof i.vendor));
     info_.product.assign(i.product, strnlen(i.product, sizeof i.product));
     info_.uniqueId = i.uniqueId;
+    info_.version = i.version;
     info_.numInputs = i.numInputs;
     info_.numOutputs = i.numOutputs;
     info_.numParams = i.numParams;
@@ -280,6 +290,13 @@ bool BridgedPlugin::call(uint32_t op, int32_t index, int64_t value, double dvalu
 }
 
 bool BridgedPlugin::start(const std::string& path, int32_t shellId, bool is32, std::string& error) {
+  // A plugin for another system (a Windows DLL on Linux) says so, rather than asking for a helper that would not
+  // load it either.
+  ModuleInfo mi = readModuleInfo(path);
+  if (mi.valid && mi.format != nativeFormat()) {
+    error = std::string("this is a ") + formatName(mi.format) + " plugin, not a " + formatName(nativeFormat()) + " one";
+    return false;
+  }
   std::string exe = helperExePath(is32 ? Arch::X86 : nativeArch());
   if (exe.empty()) {
     error = is32 ? "the 32-bit helper (YeOldeVST-Host32.exe) is missing" : "the 64-bit helper is missing";

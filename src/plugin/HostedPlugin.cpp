@@ -23,6 +23,7 @@ class InProcessPlugin final : public HostedPlugin {
     info_.vendor = p.vendorName();
     info_.product = p.productName();
     info_.uniqueId = p.uniqueId();
+    info_.version = p.version();
     info_.numInputs = std::clamp(p.numInputs(), 0, 64);
     info_.numOutputs = std::clamp(p.numOutputs(), 0, 64);
     info_.numParams = std::max(0, p.numParams());
@@ -83,6 +84,13 @@ class InProcessPlugin final : public HostedPlugin {
   }
   bool setChunk(const std::vector<uint8_t>& d, bool isPreset) override {
     return p_->setChunk(isPreset, d.data(), d.size());
+  }
+  bool getChunkOf(bool isPreset, std::vector<uint8_t>& out) override {
+    return p_->getChunk(isPreset, out) && !out.empty();
+  }
+  void setProgramName(const std::string& name) override { p_->setProgramName(name); }
+  void setParameters(const std::vector<float>& values) override {
+    for (size_t i = 0; i < values.size() && (int32_t)i < info_.numParams; ++i) p_->setParameter((int32_t)i, values[i]);
   }
 
   float getParameter(int32_t i) override { return p_->getParameter(i); }

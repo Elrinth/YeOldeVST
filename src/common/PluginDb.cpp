@@ -115,6 +115,7 @@ void Settings::load() {
   hiddenDesktop = j.get("hiddenDesktop").asBool(hiddenDesktop);
   timeoutSec = (int)std::clamp<int64_t>(j.get("timeoutSec").asInt(timeoutSec), 5, 600);
   parallel = (int)std::clamp<int64_t>(j.get("parallel").asInt(parallel), 1, 16);
+  presetFolder = j.get("presetFolder").asString();
 }
 
 bool Settings::save() const {
@@ -126,6 +127,7 @@ bool Settings::save() const {
   j["hiddenDesktop"] = hiddenDesktop;
   j["timeoutSec"] = timeoutSec;
   j["parallel"] = parallel;
+  if (!presetFolder.empty()) j["presetFolder"] = presetFolder;
   return writeFileAtomic(filePath(), j.dump(true));
 }
 

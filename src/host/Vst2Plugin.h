@@ -53,6 +53,8 @@ class Vst2Plugin {
   float getParameter(int32_t index);
   void setParameter(int32_t index, float value);
   bool canDo(const char* what);
+  // effSetProgramName for the current program, in the plugin's code page.
+  void setProgramName(const std::string& utf8);
 
   // Info helpers (call after load)
   std::string effectName();
@@ -70,6 +72,7 @@ class Vst2Plugin {
   int32_t numParams() const;
   int32_t numPrograms() const;
   int32_t uniqueId() const;
+  int32_t version() const;  // AEffect::version
   int32_t initialDelay() const;
 
   // Lifecycle. All main thread.

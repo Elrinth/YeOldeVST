@@ -120,6 +120,7 @@ class Server final : public Vst2Plugin::Listener {
     i.isSynth = p.isSynth();
     i.hasEditor = p.hasEditor();
     i.usesChunks = p.usesChunks();
+    i.version = p.version();
   }
 
   void refreshParamCache() {
@@ -292,6 +293,26 @@ void Server::handleCtrl() {
       auto d = requestData();
       if (loaded && !d.empty()) c.result = plug_->setChunk(c.index != 0, d.data(), d.size()) ? 1 : 0;
       refreshParamCache();
+      c.dataSize = 0;
+      break;
+    }
+    case OpSetProgramName: {
+      auto d = requestData();
+      if (loaded) plug_->setProgramName(std::string(d.begin(), d.end()));
+      c.dataSize = 0;
+      break;
+    }
+    case OpSetParams: {
+      auto d = requestData();
+      if (loaded) {
+        int n = std::min<int>((int)(d.size() / sizeof(float)), plug_->numParams());
+        for (int i = 0; i < n; ++i) {
+          float v;
+          std::memcpy(&v, d.data() + i * sizeof(float), sizeof v);
+          plug_->setParameter(i, v);
+        }
+        refreshParamCache();
+      }
       c.dataSize = 0;
       break;
     }

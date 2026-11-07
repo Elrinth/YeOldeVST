@@ -491,6 +491,119 @@ static LRESULT CALLBACK wndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
 
 static void sleepMs(int ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); }
 
+// ---- preset (.fxp) and bank (.fxb) files, written and read here byte by byte (not with YeOldeVST's own code) ----
+
+static void setEnv(const char* name, const std::string& value) {
+#ifdef _WIN32
+  _putenv_s(name, value.c_str());
+#else
+  if (value.empty()) unsetenv(name);
+  else setenv(name, value.c_str(), 1);
+#endif
+}
+
+static void putBE(std::string& s, uint32_t v) {
+  for (int sh = 24; sh >= 0; sh -= 8) s += char(v >> sh);
+}
+static void putFloatBE(std::string& s, float f) {
+  uint32_t u;
+  memcpy(&u, &f, 4);
+  putBE(s, u);
+}
+static uint32_t getBE(const std::string& s, size_t at) {
+  if (at + 4 > s.size()) return 0;
+  return (uint32_t(uint8_t(s[at])) << 24) | (uint32_t(uint8_t(s[at + 1])) << 16) | (uint32_t(uint8_t(s[at + 2])) << 8) |
+         uint32_t(uint8_t(s[at + 3]));
+}
+static float getFloatBE(const std::string& s, size_t at) {
+  uint32_t u = getBE(s, at);
+  float f;
+  memcpy(&f, &u, 4);
+  return f;
+}
+static void patchSize(std::string& s, size_t start) {
+  std::string n;
+  putBE(n, uint32_t(s.size() - start - 8));
+  s.replace(start + 4, 4, n);
+}
+static uint32_t fcc(const char* c) {
+  return (uint32_t(uint8_t(c[0])) << 24) | (uint32_t(uint8_t(c[1])) << 16) | (uint32_t(uint8_t(c[2])) << 8) |
+         uint32_t(uint8_t(c[3]));
+}
+static const uint32_t kTestId = fcc("YOVt");  // the test plugin's uniqueID
+
+// A preset: 'FxCk' with these parameters, or 'FPCh' with them as the plugin's own chunk (native floats).
+static std::string fxProgram(const char* name, const float* p, int n, bool chunk) {
+  std::string s;
+  putBE(s, fcc("CcnK"));
+  putBE(s, 0);
+  putBE(s, chunk ? fcc("FPCh") : fcc("FxCk"));
+  putBE(s, 1);
+  putBE(s, kTestId);
+  putBE(s, 1);
+  putBE(s, (uint32_t)n);
+  std::string nm(name);
+  nm.resize(28, '\0');
+  s += nm;
+  if (chunk) {
+    putBE(s, uint32_t(n * 4));
+    s.append((const char*)p, size_t(n) * 4);
+  } else {
+    for (int i = 0; i < n; ++i) putFloatBE(s, p[i]);
+  }
+  patchSize(s, 0);
+  return s;
+}
+
+// A bank of three programs: 'FxBk' of presets, or 'FBCh' with every program's parameters as one chunk.
+static std::string fxBank(const char* const names[3], const float p[3][4], int current, bool chunk) {
+  std::string s;
+  putBE(s, fcc("CcnK"));
+  putBE(s, 0);
+  putBE(s, chunk ? fcc("FBCh") : fcc("FxBk"));
+  putBE(s, 2);
+  putBE(s, kTestId);
+  putBE(s, 1);
+  putBE(s, 3);
+  putBE(s, (uint32_t)current);
+  s.append(124, '\0');
+  if (chunk) {
+    putBE(s, 3 * 4 * 4);
+    s.append((const char*)p, 3 * 4 * 4);
+  } else {
+    for (int i = 0; i < 3; ++i) s += fxProgram(names[i], p[i], 4, false);
+  }
+  patchSize(s, 0);
+  return s;
+}
+
+static bool writeFile(const std::string& path, const std::string& data) {
+  FILE* f = openOut(path);
+  if (!f) return false;
+  fwrite(data.data(), 1, data.size(), f);
+  fclose(f);
+  return true;
+}
+static std::string readWholeFile(const std::string& path) {
+#ifdef _WIN32
+  FILE* f = _wfopen(wide(path).c_str(), L"rb");
+#else
+  FILE* f = fopen(path.c_str(), "rb");
+#endif
+  std::string s;
+  if (!f) return s;
+  char buf[4096];
+  size_t n;
+  while ((n = fread(buf, 1, sizeof buf, f)) > 0) s.append(buf, n);
+  fclose(f);
+  return s;
+}
+static std::string fourcc(uint32_t v) { return {char(v >> 24), char(v >> 16), char(v >> 8), char(v)}; }
+static std::string nameAt(const std::string& s, size_t at) {
+  return at + 28 <= s.size() ? std::string(s.c_str() + at, strnlen(s.c_str() + at, 28)) : std::string();
+}
+static bool sameFloat(double a, double b) { return std::fabs(a - b) < 1e-6; }
+
 #ifdef _WIN32
 int main(int, char**) {
   // Arguments as UTF-8 (plugin paths may be Cyrillic etc.).
@@ -638,6 +751,186 @@ int main(int argc, char** argv) {
     b.p->destroy(b.p);
     entry->deinit();
     bool ok = p1 > 1e-4f && p2 > 1e-4f && programs_ok;
+    printf(ok ? "PASS\n" : "FAIL\n");
+    return ok ? 0 : 3;
+  }
+
+  // Presets and banks: hand-made files load into the VST2 (YEOLDEVST_TEST_FX_LOAD, right after the plugin
+  // autoloads), and the files YeOldeVST saves (YEOLDEVST_TEST_FX_SAVE, when the instance goes) hold what the
+  // VST2 had. YOV_TEST_CHUNKS=1: the plugin's own chunks (FPCh / FBCh), else parameters (FxCk / FxBk).
+  if (mode == "fx" && argc >= 5) {
+    const bool chunk = getenv("YOV_TEST_CHUNKS") && atoi(getenv("YOV_TEST_CHUNKS")) > 0;
+    std::string dir = argc >= 6 ? argv[5] : ".";
+    auto at = [&](const char* name) { return dir + "/" + name; };
+    bool ok = true;
+    auto check = [&](bool cond, const char* what) {
+      printf("  %s: %s\n", what, cond ? "ok" : "WRONG");
+      ok = ok && cond;
+    };
+    auto params = [&](Instance& in, const float* want) {
+      bool same = true;
+      for (uint32_t i = 0; i < 4; ++i) {
+        double v = -1;
+        in.params->get_value(in.p, i, &v);
+        printf("    param %u = %.4f (want %.4f)\n", i, v, want[i]);
+        same = same && std::fabs(v - want[i]) < 1e-5;
+      }
+      return same;
+    };
+    auto programs = [&](Instance& in) {
+      std::vector<std::string> names;
+      if (auto pl = (const clap_plugin_program_list_t*)in.p->get_extension(in.p, CLAP_EXT_PROGRAM_LIST))
+        for (uint32_t i = 0; i < pl->count(in.p); ++i) {
+          char nm[64] = {};
+          pl->get_name(in.p, i, nm, sizeof nm);
+          names.push_back(nm);
+        }
+      return names;
+    };
+    auto current = [&](Instance& in) {
+      auto pl = (const clap_plugin_program_list_t*)in.p->get_extension(in.p, CLAP_EXT_PROGRAM_LIST);
+      return pl ? pl->current(in.p) : -1;
+    };
+    setEnv("YEOLDEVST_TEST_AUTOLOAD", argv[4]);
+
+    // A preset goes into the current program (the first).
+    const float pre[4] = {0.125f, 0.25f, 0.5f, 0.75f};
+    writeFile(at("in.fxp"), fxProgram("Crafted", pre, 4, chunk));
+    setEnv("YEOLDEVST_TEST_FX_LOAD", at("in.fxp"));
+    setEnv("YEOLDEVST_TEST_FX_SAVE", at("out.fxp"));
+    printf("preset (%s):\n", chunk ? "FPCh" : "FxCk");
+    {
+      Instance a = create(f, id);
+      check(params(a, pre), "parameters loaded");
+      auto names = programs(a);
+      check(!names.empty() && names[0] == "Crafted", "program named after the preset");
+      a.p->destroy(a.p);
+    }
+    std::string out = readWholeFile(at("out.fxp"));
+    check(getBE(out, 0) == fcc("CcnK") && getBE(out, 8) == fcc(chunk ? "FPCh" : "FxCk"),
+          ("saved as " + fourcc(getBE(out, 8))).c_str());
+    check(getBE(out, 16) == kTestId && nameAt(out, 28) == "Crafted", "saved with the plugin's ID and the name");
+    check(getBE(out, 4) == out.size() - 8, "byte size");
+    bool values = true;
+    for (int i = 0; i < 4; ++i) {
+      float v = 0;
+      if (chunk) memcpy(&v, out.data() + 60 + i * 4, 4);
+      else v = getFloatBE(out, 56 + i * 4);
+      values = values && out.size() >= 72 && sameFloat(v, pre[i]);
+    }
+    check(values, "saved values");
+
+    // A bank: every program, and the one current when it was saved.
+    const char* const names[3] = {"One", "Two", "Three"};
+    const float bank[3][4] = {{0.05f, 0.1f, 0.15f, 0.2f}, {0.3f, 0.35f, 0.4f, 0.45f}, {0.6f, 0.7f, 0.8f, 0.9f}};
+    writeFile(at("in.fxb"), fxBank(names, bank, 1, chunk));
+    setEnv("YEOLDEVST_TEST_FX_LOAD", at("in.fxb"));
+    setEnv("YEOLDEVST_TEST_FX_SAVE", at("out.fxb"));
+    printf("bank (%s):\n", chunk ? "FBCh" : "FxBk");
+    {
+      Instance a = create(f, id);
+      check(current(a) == 1, "the saved program is current");
+      check(params(a, bank[1]), "its parameters");
+      if (!chunk) {
+        auto got = programs(a);
+        check(got.size() == 3 && got[0] == "One" && got[1] == "Two" && got[2] == "Three", "program names");
+      }
+      // Each program's parameters arrived (the bank saved below reads every program).
+      a.p->destroy(a.p);
+    }
+    out = readWholeFile(at("out.fxb"));
+    check(getBE(out, 0) == fcc("CcnK") && getBE(out, 8) == fcc(chunk ? "FBCh" : "FxBk"),
+          ("saved as " + fourcc(getBE(out, 8))).c_str());
+    check(getBE(out, 16) == kTestId && getBE(out, 24) == 3 && getBE(out, 28) == 1,
+          "saved with the plugin's ID, 3 programs, the current one");
+    check(getBE(out, 4) == out.size() - 8, "byte size");
+    values = true;
+    if (chunk) {
+      values = getBE(out, 156) == 48 && out.size() >= 160 + 48 && !memcmp(out.data() + 160, bank, 48);
+    } else {
+      size_t p = 156;  // the presets
+      for (int i = 0; i < 3; ++i, p += 56 + 16) {
+        values = values && getBE(out, p + 8) == fcc("FxCk") && nameAt(out, p + 28) == names[i];
+        for (int j = 0; j < 4; ++j) values = values && sameFloat(getFloatBE(out, p + 56 + j * 4), bank[i][j]);
+      }
+    }
+    check(values, "every program saved");
+
+    // Not this plugin's file: refused, nothing changes.
+    std::string other = fxProgram("Other", pre, 4, chunk);
+    other.replace(16, 4, std::string("XXXX"));
+    writeFile(at("other.fxp"), other);
+    setEnv("YEOLDEVST_TEST_FX_LOAD", at("other.fxp"));
+    setEnv("YEOLDEVST_TEST_FX_SAVE", "");
+    printf("another plugin's preset:\n");
+    {
+      Instance a = create(f, id);
+      auto got = programs(a);
+      check(got.empty() || got[0] != "Other", "refused");
+      a.p->destroy(a.p);
+    }
+    setEnv("YEOLDEVST_TEST_FX_LOAD", "");
+    setEnv("YEOLDEVST_TEST_AUTOLOAD", "");
+    entry->deinit();
+    printf(ok ? "PASS\n" : "FAIL\n");
+    return ok ? 0 : 3;
+  }
+
+  // Morph and mutate: two presets become A and B (YEOLDEVST_TEST_MORPH), then a blend, a child of the two, and a
+  // mutation; A and B travel with the state.
+  if (mode == "morph" && argc >= 5) {
+    const bool chunk = getenv("YOV_TEST_CHUNKS") && atoi(getenv("YOV_TEST_CHUNKS")) > 0;
+    std::string dir = argc >= 6 ? argv[5] : ".";
+    const float A[4] = {0.f, 0.2f, 0.9f, 0.5f}, B[4] = {1.f, 0.6f, 0.1f, 0.95f};
+    writeFile(dir + "/a.fxp", fxProgram("A", A, 4, chunk));
+    writeFile(dir + "/b.fxp", fxProgram("B", B, 4, chunk));
+    setEnv("YEOLDEVST_TEST_AUTOLOAD", argv[4]);
+    bool ok = true;
+    auto check = [&](bool cond, const char* what) {
+      printf("  %s: %s\n", what, cond ? "ok" : "WRONG");
+      ok = ok && cond;
+    };
+    auto run = [&](const char* op, auto&& test) {
+      setEnv("YEOLDEVST_TEST_MORPH", dir + "/a.fxp;" + dir + "/b.fxp;" + op);
+      Instance a = create(f, id);
+      double v[4];
+      for (uint32_t i = 0; i < 4; ++i) {
+        v[i] = -1;
+        a.params->get_value(a.p, i, &v[i]);
+      }
+      printf("%s: %.4f %.4f %.4f %.4f\n", op, v[0], v[1], v[2], v[3]);
+      test(v, a);
+      a.p->destroy(a.p);
+    };
+    run("0.25", [&](const double* v, Instance& a) {
+      bool same = true;
+      for (int i = 0; i < 4; ++i) same = same && std::fabs(v[i] - (A[i] + (B[i] - A[i]) * 0.25)) < 1e-5;
+      check(same, "a quarter of the way from A to B");
+      // A, B and the position are part of the state: a second instance gets them back.
+      std::string s = saveState(a);
+      check(s.find("\"morph\"") != std::string::npos, "A and B saved with the state");
+      Instance b = create(f, id);
+      loadState(b, s);
+      check(saveState(b) == s, "restored state the same");
+      b.p->destroy(b.p);
+    });
+    run("breed", [&](const double* v, Instance&) {
+      bool parents = true;
+      for (int i = 0; i < 4; ++i) parents = parents && (std::fabs(v[i] - A[i]) < 1e-5 || std::fabs(v[i] - B[i]) < 1e-5);
+      check(parents, "each parameter from A or B");
+    });
+    run("mutate", [&](const double* v, Instance&) {
+      bool nearB = true, moved = false;
+      for (int i = 0; i < 4; ++i) {
+        nearB = nearB && v[i] >= 0 && v[i] <= 1 && std::fabs(v[i] - B[i]) <= 0.15 + 1e-5;
+        moved = moved || std::fabs(v[i] - B[i]) > 1e-6;
+      }
+      check(nearB, "within 0.15 of B (where the sound was), in 0..1");
+      check(moved, "something changed");
+    });
+    setEnv("YEOLDEVST_TEST_MORPH", "");
+    setEnv("YEOLDEVST_TEST_AUTOLOAD", "");
+    entry->deinit();
     printf(ok ? "PASS\n" : "FAIL\n");
     return ok ? 0 : 3;
   }

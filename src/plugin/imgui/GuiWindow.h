@@ -56,6 +56,17 @@ class GuiWindow {
 
   // The system's folder picker, if there is one. False: none (the GUI shows its own).
   virtual bool pickFolder(const char* title, std::string& path) { return false; }
+  // The system's preset / bank file dialogs, if there are any (shown: false, the GUI shows its own).
+  // True with the chosen path.
+  virtual bool pickPresetFileToLoad(const std::string& folder, std::string& path, bool& shown) {
+    shown = false;
+    return false;
+  }
+  virtual bool pickPresetFileToSave(bool bank, const std::string& folder, const std::string& name, std::string& path,
+                                    bool& shown) {
+    shown = false;
+    return false;
+  }
   // Shows a file in the system file manager.
   virtual void revealInFileManager(const std::string& path) = 0;
   // Native message box, if there is one that works here; -1 if not (the GUI draws its own).
